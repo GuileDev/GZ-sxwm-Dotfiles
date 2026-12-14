@@ -1,0 +1,21 @@
+#!/bin/sh
+# X11 autostart: display managers (SDDM, LightDM, ...) source this in every
+# X session, before the window manager starts.
+
+# Monitor first: set resolution/refresh before the WM reads the outputs.
+# The script is idempotent and exits != 0 if it fails, so retry in case
+# Xorg / the output isn't ready yet. It also applies a flat (1:1) mouse profile.
+for _try in 1 2 3 4 5; do
+    python3 "$HOME/.config/sxwm/apply-x11-settings.py" && break
+    sleep 0.5
+done
+unset _try
+
+# Wallpaper
+feh --bg-fill "$(xdg-user-dir PICTURES)/WALLPAPER.png"
+
+# Clipboard history daemon (single instance, guarded by its pidfile)
+python3 "$HOME/.config/sxwm/scripts/clipboard.py" daemon >/dev/null 2>&1 &
+
+# Compositor (config in ~/.config/picom/picom.conf)
+pgrep -x picom >/dev/null 2>&1 || picom >/dev/null 2>&1 &

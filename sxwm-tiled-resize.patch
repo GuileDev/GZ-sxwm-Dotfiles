@@ -1,0 +1,354 @@
+diff --git a/common.h b/common.h
+index 64fd79c..245ed4b 100644
+--- a/common.h
++++ b/common.h
+@@ -75,6 +75,7 @@ struct Client {
+ 	Window win, trans_for;
+ 	int x, y, w, h, ox, oy, ow, oh, mon;
+ 	Bool fixed, fullscreen, mapped;
++	float stack_ratio; /* height weight in the tiled stack (1.0 = same as the others) */
+ 	ClientList* list;
+ 	Client* next, *prev, *managed_next;
+ };
+diff --git a/sxwm.c b/sxwm.c
+index e9516a0..196d23a 100644
+--- a/sxwm.c
++++ b/sxwm.c
+@@ -197,6 +197,11 @@ struct {
+ 	int ox, oy, ow, oh; /* original (x, y), (w, h) */
+ 	DragMode mode;
+ 	Client* client;
++	/* tiled mouse resize: adjusts the layout instead of floating */
++	Bool tiled, master, neighbor_above;
++	float start_mw, start_ratio, neighbor_ratio;
++	int neighbor_oh;
++	Client* neighbor;
+ } drag = { 0 };
+ 
+ static Workspace workspaces[NUM_WORKSPACES] = { 0 };
+@@ -259,6 +264,7 @@ static Client* add_client(Window w, Bool floating, int ws)
+ 	c->fixed = False;
+ 	c->fullscreen = False;
+ 	c->mapped = True;
++	c->stack_ratio = 1.0f;
+ 
+ 	ClientList* list = &workspaces[ws].lists[floating ? LIST_FLOATING : LIST_TILED];
+ 
+@@ -820,6 +826,74 @@ static void move_client(ClientList* list, Client* c)
+ 	append_client(list, c);
+ }
+ 
++/* Insert c (already unlinked) before pos; pos NULL = append. */
++static void insert_client_before(ClientList* list, Client* pos, Client* c)
++{
++	if (!pos) {
++		append_client(list, c);
++		return;
++	}
++	c->list = list;
++	c->next = pos;
++	c->prev = pos->prev;
++	if (pos->prev)
++		pos->prev->next = c;
++	else
++		list->head = c;
++	pos->prev = c;
++	list->count++;
++}
++
++/* Swap the positions of a and b in their (shared) list.
++   Adjacent nodes use unlink+insert: a direct pointer swap
++   overwrites itself when a and b are neighbors. */
++static void swap_tiled_clients(Client* a, Client* b)
++{
++	if (!a || !b || a == b || !a->list || a->list != b->list)
++		return;
++
++	ClientList* list = a->list;
++	if (a->next == b) {
++		unlink_client(a);
++		insert_client_before(list, b->next, a);
++	} else if (b->next == a) {
++		unlink_client(b);
++		insert_client_before(list, a->next, b);
++	} else {
++		Client* ap = a->prev, *an = a->next, *bp = b->prev, *bn = b->next;
++		a->prev = bp; a->next = bn;
++		b->prev = ap; b->next = an;
++		if (ap) ap->next = b; else list->head = b;
++		if (an) an->prev = b; else list->tail = b;
++		if (bp) bp->next = a; else list->head = a;
++		if (bn) bn->prev = a; else list->tail = a;
++	}
++}
++
++/* Next/previous tiled client on the SAME monitor as c.
++   Other monitors are skipped: the list is per workspace but the
++   layout is per monitor, and changing monitor isn't wanted here. */
++static Client* neighbor_tiled_client(Client* c, int dir)
++{
++	if (!c || !c->list)
++		return NULL;
++	for (Client* p = dir > 0 ? c->next : c->prev; p; p = dir > 0 ? p->next : p->prev)
++		if (p->mapped && !p->fullscreen && p->mon == c->mon)
++			return p;
++	return NULL;
++}
++
++/* Is c the master of its monitor? (first in the list on that monitor) */
++static Bool is_master_client(Client* c)
++{
++	if (!c || !c->list)
++		return False;
++	for (Client* p = c->list->head; p; p = p->next)
++		if (p->mapped && !p->fullscreen && p->mon == c->mon)
++			return p == c;
++	return False;
++}
++
+ static void move_master(int dir)
+ {
+ 	ClientList* list = &workspaces[ws_cur].lists[LIST_TILED];
+@@ -922,10 +996,27 @@ static void move_to_workspace(Client* c, int ws)
+ static void move_win(Direction dir)
+ {
+ 	Client* c = get_focused();
+-	int amount = cfg.move_window_amt;
+-	if (!c || !is_floating(c))
++	if (!c)
++		return;
++
++	/* Tiled: moving = swapping places in the layout list
++	   (up/left = previous, down/right = next, same monitor),
++	   never switching to the floating list. */
++	if (!is_floating(c)) {
++		if (c->list->type != LIST_TILED)
++			return;
++		int dirlist = (dir == DOWN || dir == RIGHT) ? 1 : -1;
++		Client* nb = neighbor_tiled_client(c, dirlist);
++		if (!nb)
++			return;
++		swap_tiled_clients(c, nb);
++		tile();
++		if (cfg.warp_cursor)
++			warp_cursor(c);
+ 		return;
++	}
+ 
++	int amount = cfg.move_window_amt;
+ 	switch (dir) {
+ 	case UP:
+ 		c->y -= amount;
+@@ -994,8 +1085,46 @@ static void on_button(XEvent* xev)
+ 		return;
+ 
+ 	set_input_focus(c, True, False);
+-	if (!is_floating(c))
+-		toggle_floating();
++	drag.tiled = False;
++	drag.master = False;
++	drag.neighbor = NULL;
++	drag.neighbor_above = False;
++	if (!is_floating(c)) {
++		/* Mod+Button3 on a tiled window (with at least one other
++		   tiled window on the monitor, not in monocle): resize inside
++		   the layout instead of floating. Moving (Button1) still floats. */
++		int n_tiled = 0;
++		if (ev->button == Button3 && !c->fullscreen && !workspaces[ws_cur].monocle &&
++		    c->list->type == LIST_TILED)
++			for (Client* p = c->list->head; p; p = p->next)
++				if (p->mapped && !p->fullscreen && p->mon == c->mon)
++					n_tiled++;
++
++		if (n_tiled > 1) {
++			drag.tiled = True;
++			drag.master = is_master_client(c);
++			drag.start_mw = cfg.master_width[c->mon];
++			drag.start_ratio = c->stack_ratio > 0 ? c->stack_ratio : 1.0f;
++			if (!drag.master) {
++				Client* nb = NULL;
++				for (Client* p = c->next; p && !nb; p = p->next)
++					if (p->mapped && !p->fullscreen && p->mon == c->mon && !is_master_client(p))
++						nb = p;
++				for (Client* p = c->prev; p && !nb; p = p->prev)
++					if (p->mapped && !p->fullscreen && p->mon == c->mon && !is_master_client(p)) {
++						nb = p;
++						drag.neighbor_above = True;
++					}
++				if (nb) {
++					drag.neighbor = nb;
++					drag.neighbor_ratio = nb->stack_ratio > 0 ? nb->stack_ratio : 1.0f;
++					drag.neighbor_oh = nb->h;
++				}
++			}
++		} else {
++			toggle_floating();
++		}
++	}
+ 
+ 	Cursor cursor = ev->button == Button1 ? cursors.move : cursors.resize;
+ 	if (XGrabPointer(dpy, root, True, ButtonReleaseMask | PointerMotionMask,
+@@ -1020,6 +1149,8 @@ static void on_button_release(XEvent* xev)
+ 
+ 	drag.mode = DRAG_NONE;
+ 	drag.client = NULL;
++	drag.tiled = False;
++	drag.neighbor = NULL;
+ }
+ 
+ static void on_client_msg(XEvent* xev)
+@@ -1187,7 +1318,10 @@ static void on_destroy_ntf(XEvent* xev)
+ 	if (drag.client == c) {
+ 		drag.client = NULL;
+ 		drag.mode = DRAG_NONE;
++		drag.tiled = False;
+ 	}
++	if (drag.neighbor == c)
++		drag.neighbor = NULL; /* keep doing the horizontal resize only */
+ 	free(c);
+ 	update_net_client_list();
+ 
+@@ -1371,6 +1505,34 @@ static void on_motion(XEvent* xev)
+ 		drag.client->y = ny;
+ 		drag.client->mon = mon;
+ 	}
++	else if (drag.mode == DRAG_RESIZE && drag.tiled) {
++		int dx = motion_ev->x_root - drag.sx;
++		int dy = motion_ev->y_root - drag.sy;
++
++		/* Horizontal: the master/stack divider follows the pointer
++		   (master is on the left). Same direction for master and
++		   stack windows, so dragging never feels inverted. */
++		int avail_w = MAX(1, (right - left) - 2 * cfg.gaps);
++		cfg.master_width[drag.client->mon] =
++			CLAMP(drag.start_mw + dx / (float)avail_w, MF_MIN, MF_MAX);
++
++		/* Vertical (stack): wanted height = original +/- dy, taking/
++		   giving height from/to the neighbor saved on button press. */
++		if (!drag.master && drag.neighbor) {
++			int pair_h = drag.oh + drag.neighbor_oh;
++			if (pair_h > 2 * MIN_WINDOW_SIZE) {
++				/* the shared edge follows the pointer: if the
++				   neighbor is above, dragging down shrinks us */
++				int ddy = drag.neighbor_above ? -dy : dy;
++				int want = CLAMP(drag.oh + ddy, MIN_WINDOW_SIZE, pair_h - MIN_WINDOW_SIZE);
++				float total = drag.start_ratio + drag.neighbor_ratio;
++				float frac = (float)want / (float)pair_h;
++				drag.client->stack_ratio = CLAMP(total * frac, 0.1f, 4.0f);
++				drag.neighbor->stack_ratio = CLAMP(total * (1.0f - frac), 0.1f, 4.0f);
++			}
++		}
++		tile();
++	}
+ 	else if (drag.mode == DRAG_RESIZE) {
+ 		int dx = motion_ev->x_root - drag.sx;
+ 		int dy = motion_ev->y_root - drag.sy;
+@@ -1604,14 +1766,65 @@ void resize_master_sub(void)
+ 	resize_master(-cfg.resize_master_amt);
+ }
+ 
++/* Vertical tiled resize of a stack window: takes height from its
++   neighbor (next, or previous if it's the last one) and vice versa.
++   sign>0 = grow (down), sign<0 = shrink (up). Always tiled. */
++static void resize_tiled_stack(Client* c, int sign)
++{
++	Client* nb = NULL;
++	for (Client* p = c->next; p && !nb; p = p->next)
++		if (p->mapped && !p->fullscreen && p->mon == c->mon && !is_master_client(p))
++			nb = p;
++	for (Client* p = c->prev; p && !nb; p = p->prev)
++		if (p->mapped && !p->fullscreen && p->mon == c->mon && !is_master_client(p))
++			nb = p;
++	if (!nb)
++		return; /* only one in the stack: already uses the full height */
++
++	float delta = cfg.resize_window_amt / 1000.0f;
++	if (delta <= 0)
++		delta = 0.05f;
++	float old = c->stack_ratio > 0 ? c->stack_ratio : 1.0f;
++	float newr = CLAMP(old + sign * delta, 0.1f, 4.0f);
++	float applied = newr - old;
++	if (applied == 0)
++		return;
++	c->stack_ratio = newr;
++	float nold = nb->stack_ratio > 0 ? nb->stack_ratio : 1.0f;
++	nb->stack_ratio = CLAMP(nold - applied, 0.1f, 4.0f);
++	tile();
++}
++
+ static void resize_win(Direction dir)
+ {
+ 	Client* c = get_focused();
++	if (!c)
++		return;
++
++	/* Tiled: resize inside the layout, without floating.
++	   Horizontal = master area width (if the focused window is the
++	   master it grows; if it's in the stack, the stack grows).
++	   Vertical in the stack = stack_ratio weight vs. the neighbor;
++	   on the master (full height) it falls back to horizontal. */
++	if (!is_floating(c)) {
++		if (c->list->type != LIST_TILED)
++			return;
++		if (dir == LEFT || dir == RIGHT) {
++			int sign = dir == RIGHT ? 1 : -1;
++			if (!is_master_client(c))
++				sign = -sign;
++			resize_master(sign * cfg.resize_master_amt);
++		} else if (is_master_client(c)) {
++			resize_master((dir == DOWN ? 1 : -1) * cfg.resize_master_amt);
++		} else {
++			resize_tiled_stack(c, dir == DOWN ? 1 : -1);
++		}
++		return;
++	}
++
+ 	int* size;
+ 	int max;
+ 	int amount = cfg.resize_window_amt;
+-	if (!c || !is_floating(c))
+-		return;
+ 	Monitor* m = &mons[c->mon];
+ 
+ 	switch (dir) {
+@@ -1984,22 +2197,34 @@ static void tile(void)
+ 		if (n == 1)
+ 			continue;
+ 
+-		/* stack */
++		/* stack: heights proportional to stack_ratio (vertical tiled
++		   resize); all at 1.0 = equal heights, as before. */
+ 		int n_stack = n - 1;
+ 		int stack_x = x + master_w + gaps;
+ 		int stack_w = w - master_w - gaps;
+ 		int available = h - (n_stack - 1) * gaps;
+-		int stack_h = MAX(2 * cfg.border_width + 1, available / n_stack);
+-		int extra = MAX(0, available - n_stack * stack_h);
++		float ratio_total = 0;
++		for (Client* c = master->next; c; c = c->next)
++			if (c->mapped && !c->fullscreen && c->mon == m)
++				ratio_total += c->stack_ratio > 0 ? c->stack_ratio : 1.0f;
++		if (ratio_total <= 0)
++			ratio_total = 1;
++
++		int used = 0;
+ 		int stack_y = y;
+ 
+ 		for (Client* c = master->next; c; c = c->next) {
+ 			if (!c->mapped || c->fullscreen || c->mon != m)
+ 				continue;
+ 
+-			int height = stack_h;
+-			if (--n_stack == 0)
+-				height += extra;
++			int height;
++			if (--n_stack == 0) {
++				height = MAX(1, available - used);
++			} else {
++				float ratio = c->stack_ratio > 0 ? c->stack_ratio : 1.0f;
++				height = MAX(1, (int)(available * ratio / ratio_total));
++				used += height;
++			}
+ 
+ 			configure_tile(c, stack_x, stack_y, stack_w, height);
+ 			stack_y += height + gaps;

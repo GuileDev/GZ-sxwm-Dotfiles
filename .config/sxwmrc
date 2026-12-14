@@ -1,0 +1,171 @@
+# sxwm config — ~/.config/sxwmrc
+# Paths use $HOME / xdg-user-dir so it works on any machine as-is.
+
+# --- Theme / general options ---
+focused_border_colour    : #000000
+unfocused_border_colour  : #444444
+pinned_border_colour     : #ffb000
+
+border_width            : 3
+gaps                    : 20
+master_width            : 60
+resize_master_amount    : 1
+move_window_amount      : 50
+resize_window_amount    : 50
+snap_distance           : 5
+# Max pointer updates per second while dragging/resizing with the mouse.
+# Keep it at or above your monitor refresh rate (60 makes drags look
+# like 60Hz on a 144Hz screen).
+motion_throttle         : 240
+new_win_focus           : true
+warp_cursor             : true
+floating_on_top         : true
+new_win_master          : false
+
+# Floating windows are matched by exact WM_CLASS. sxwm can't make a window
+# sticky from config; pin it manually with mod+g.
+should_float            : "pcmanfm", "obs", "robloxstudiobeta.exe"
+start_fullscreen        : "mpv", "vlc"
+
+# --- Autostart (runs once on startup) ---
+# picom and the clipboard daemon are started from ~/.xprofile instead,
+# so they run in any X11 session.
+exec : "feh --bg-fill "$(xdg-user-dir PICTURES)/WALLPAPER.png""
+exec : "python3 $HOME/.config/sxwm/apply-x11-settings.py"
+exec : "setxkbmap latam"
+exec : "$HOME/.config/sxwm/launch-polybar.sh"
+
+# --- Keybinds ---
+# mod_key must be set BEFORE any bind that uses "mod"
+mod_key : super
+
+# Apps
+bind : mod + Return : "kitty"
+bind : mod + e : "thunar"
+bind : mod + b : "helium-browser"
+bind : mod + period : "flatpak run it.mijorus.smile"
+
+# Close focused window
+call : mod + q : close_window
+
+# Launcher / panels (helper scripts live in ~/.config/sxwm/)
+bind : mod + d : "rofi -show drun"
+bind : mod + s : "pavucontrol"
+bind : mod + shift + s : "$HOME/.config/sxwm/settings.sh"
+bind : mod + w : "$HOME/.config/sxwm/scripts/wallpaper.sh"
+bind : mod + shift + w : "helium-browser https://wallhaven.cc"
+bind : mod + c : "python3 $HOME/.config/sxwm/scripts/clipboard.py menu"
+bind : mod + shift + q : "$HOME/.config/sxwm/session.sh"
+bind : mod + shift + k : "$HOME/.config/sxwm/cheatsheet.sh"
+
+# Screenshots (flameshot)
+bind : mod + p : "flameshot gui --path "$(xdg-user-dir PICTURES)/Screenshots""
+bind : mod + shift + p : "flameshot full --path "$(xdg-user-dir PICTURES)/Screenshots""
+bind : mod + alt + p : "flameshot full --path "$(xdg-user-dir PICTURES)/Screenshots""
+
+# Reload / quit
+call : mod + r : reload_config
+bind : mod + shift + Escape : "pkill -x sxwm"
+
+# Media / brightness keys (XF86* tokens, no mod)
+bind : XF86AudioRaiseVolume : "pactl set-sink-volume @DEFAULT_SINK@ +5%"
+bind : XF86AudioLowerVolume : "pactl set-sink-volume @DEFAULT_SINK@ -5%"
+bind : XF86AudioMute : "pactl set-sink-mute @DEFAULT_SINK@ toggle"
+bind : XF86AudioMicMute : "pactl set-source-mute @DEFAULT_SOURCE@ toggle"
+bind : XF86AudioNext : "playerctl next"
+bind : XF86AudioPrev : "playerctl previous"
+bind : XF86AudioPlay : "playerctl play-pause"
+bind : XF86MonBrightnessUp : "brightnessctl set 5%+"
+bind : XF86MonBrightnessDown : "brightnessctl set 5%-"
+
+# Focus (sxwm only has linear next/prev focus)
+call : mod + Tab : focus_next
+call : alt + Tab : focus_prev
+call : mod + Left : focus_prev
+call : mod + Right : focus_next
+call : mod + Up : focus_prev
+call : mod + Down : focus_next
+
+# Focus with jkl + ñ (latam layout: ñ = ntilde)
+call : mod + j : focus_prev
+call : mod + k : focus_next
+call : mod + l : focus_prev
+call : mod + ntilde : focus_next
+
+# Move window: floating = 50px step; tiled = swap with layout neighbor
+# (up/left = previous, down/right = next, same monitor)
+call : mod + shift + Up : move_win_up
+call : mod + shift + Down : move_win_down
+call : mod + shift + Left : move_win_left
+call : mod + shift + Right : move_win_right
+call : ctrl + shift + Up : move_win_up
+call : ctrl + shift + Down : move_win_down
+call : ctrl + shift + Left : move_win_left
+call : ctrl + shift + Right : move_win_right
+call : mod + shift + j : move_win_left
+call : mod + shift + l : move_win_up
+call : mod + shift + ntilde : move_win_right
+
+# Resize: floating = shrink/grow in px; tiled horizontal = master area
+# (focused master grows itself, focused stack grows the stack); tiled
+# vertical in the stack = height vs. its neighbor (stack_ratio weight).
+# Mouse: mod + right-drag on a tiled window resizes inside the layout.
+call : ctrl + alt + Up : resize_win_up
+call : ctrl + alt + Down : resize_win_down
+call : ctrl + alt + Left : resize_win_left
+call : ctrl + alt + Right : resize_win_right
+call : ctrl + alt + j : resize_win_left
+call : ctrl + alt + k : resize_win_down
+call : ctrl + alt + l : resize_win_up
+call : ctrl + alt + ntilde : resize_win_right
+
+# Window state
+call : mod + g : toggle_pin
+call : mod + v : toggle_floating
+call : mod + f : fullscreen
+call : mod + shift + f : fullscreen
+call : mod + alt + f : fullscreen
+
+# Monitors: focus / send window to another output
+call : mod + alt + Left : focus_prev_mon
+call : mod + alt + Right : focus_next_mon
+call : mod + ctrl + Left : move_prev_mon
+call : mod + ctrl + Right : move_next_mon
+
+# Gaps
+call : mod + shift + x : increase_gaps
+call : mod + shift + z : decrease_gaps
+
+# Workspaces 1-9 (sxwm has 9)
+workspace : mod + 1 : move 1
+workspace : mod + shift + 1 : swap 1
+workspace : mod + 2 : move 2
+workspace : mod + shift + 2 : swap 2
+workspace : mod + 3 : move 3
+workspace : mod + shift + 3 : swap 3
+workspace : mod + 4 : move 4
+workspace : mod + shift + 4 : swap 4
+workspace : mod + 5 : move 5
+workspace : mod + shift + 5 : swap 5
+workspace : mod + 6 : move 6
+workspace : mod + shift + 6 : swap 6
+workspace : mod + 7 : move 7
+workspace : mod + shift + 7 : swap 7
+workspace : mod + 8 : move 8
+workspace : mod + shift + 8 : swap 8
+workspace : mod + 9 : move 9
+workspace : mod + shift + 9 : swap 9
+
+# --- sxwm extras ---
+# Quit without the session menu (menu is still on mod+shift+q)
+call : mod + shift + e : quit
+# Shrink / grow the master area directly
+call : mod + ctrl + h : master_decrease
+call : mod + ctrl + l : master_increase
+# Rotate which window is master
+call : mod + ctrl + j : master_prev
+call : mod + ctrl + k : master_next
+# Jump back to the previous workspace
+call : mod + ctrl + Tab : switch_previous_workspace
+# Toggle monocle layout
+call : mod + n : toggle_monocle
