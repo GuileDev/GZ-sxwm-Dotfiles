@@ -32,18 +32,6 @@ git clone https://github.com/uint23/sxwm && cd sxwm
 git apply /path/to/GZ-sxwm-Dotfiles/sxwm-tiled-resize.patch
 make && sudo make install
 ```
-
-## Things to adjust
-
-- `.config/sxwm/apply-x11-settings.py`: set `OUTPUT`, `WIDTH`, `HEIGHT`,
-  `REFRESH` at the top for your monitor (`xrandr` lists output names).
-  It also sets a flat (1:1) mouse acceleration profile.
-- `sxwmrc`: `motion_throttle` should be >= your refresh rate, or mouse
-  drags look choppy. `setxkbmap latam` sets a Latin American keyboard layout.
-- Polybar uses the first monitor; set `MONITOR=<output>` to change it.
-  For Wi-Fi, change `interface-type = wired` to `wireless`.
-- Wallpaper is `<Pictures>/WALLPAPER.png` (`xdg-user-dir PICTURES`).
-
 ## Dependencies
 
 sxwm, picom, polybar, rofi, feh, kitty, alacritty, thunar, flameshot,
